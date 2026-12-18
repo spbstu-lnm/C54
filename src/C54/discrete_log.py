@@ -455,8 +455,18 @@ class DiscreteLogSolver:
                 "d": hare[0],
                 "alpha_d": hare[1],
                 "beta_d": hare[2],
-                "log_a_c": None if current_log_values is None else current_log_values[0],
-                "log_a_d": None if current_log_values is None else current_log_values[1],
+                "log_a_c": (
+                    current_log_values[0]
+                    if current_log_values is not None
+                    else f"{tortoise[1]} + {tortoise[2]}*x (mod {order})"
+                ),
+                "log_a_d": (
+                    current_log_values[1]
+                    if current_log_values is not None
+                    else f"{hare[1]} + {hare[2]}*x (mod {order})"
+                ),
+                "log_a_c_formula_until_x_is_known": f"{tortoise[1]} + {tortoise[2]}*x (mod {order})",
+                "log_a_d_formula_until_x_is_known": f"{hare[1]} + {hare[2]}*x (mod {order})",
                 "log_a_c_formula_until_x_is_known": f"{tortoise[1]} + {tortoise[2]}*x (mod q)",
                 "log_a_d_formula_until_x_is_known": f"{hare[1]} + {hare[2]}*x (mod q)",
             }
