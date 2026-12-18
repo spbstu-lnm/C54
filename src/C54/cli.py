@@ -24,7 +24,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--a", type=int, help="base a")
     parser.add_argument("--b", type=int, help="target b")
     parser.add_argument("--p", type=int, help="modulus p")
-    parser.add_argument("--q", type=int, help="exact order of a modulo p")
+    parser.add_argument("--q", type=int, help="order of a modulo p")
     parser.add_argument(
         "--variant-file",
         type=Path,
@@ -129,7 +129,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  iterations: {result.iterations}; time: {result.elapsed_seconds:.6f} s")
                 print(f"  details: {json.dumps(result.details, ensure_ascii=False, default=str)}")
             except (DiscreteLogError, ValueError, MemoryError) as error:
-                report["errors"].append({"method": method, "error": str(error)})  # type: ignore[union-attr]
+                error_report: dict[str, object] = {"method": method, "error": str(error)}
+                details = getattr(error, "details", None)
+                if details:
+                    error_report["details"] = details
+                report["errors"].append(error_report)  # type: ignore[union-attr]
                 print(f"[{method}] ERROR: {error}", file=sys.stderr)
         if args.json_path:
             _write_result(report, args.json_path)

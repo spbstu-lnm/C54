@@ -17,11 +17,14 @@ class DiscreteLogTests(unittest.TestCase):
         result = self.solver.solve_gelfond(max_entries=100)
         self.assertEqual(result.x, 3)
         self.assertEqual(pow(2, result.x, 13), 8)
+        self.assertEqual(result.details["database_first"][0], (0, 8))
+        self.assertIn("x = t + k*s", result.details["equation"])
 
     def test_pollard_rho(self):
         result = self.solver.solve_pollard_rho(max_iterations=1000, restarts=4, seed=1)
         self.assertEqual(result.x, 3)
         self.assertEqual(pow(2, result.x, 13), 8)
+        self.assertEqual(len(result.details["collision_c"]), 3)
 
     def test_factor_base(self):
         prime_order_problem = DiscreteLogProblem(2, 4, 7, 3)
@@ -43,8 +46,9 @@ class DiscreteLogTests(unittest.TestCase):
 
     def test_resource_limit(self):
         large = DiscreteLogProblem(3, 5, 592786665205807477199, 296393332602903738599)
-        with self.assertRaises(ResourceLimitError):
+        with self.assertRaises(ResourceLimitError) as context:
             DiscreteLogSolver(large).solve_gelfond(max_entries=1000)
+        self.assertGreater(context.exception.details["required_entries"], 1000)
 
 
 if __name__ == "__main__":
