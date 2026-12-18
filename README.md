@@ -33,7 +33,7 @@ python -m C54 --a 3 --b 5 --p 592786665205807477199 --q 296393332602903738599 --
 
 Use `--method rho`, `--method gelfond`, `--method base`, or `--method all`. The Gelfond output stores the sorted table entries `{k, b*a^(-k*s) (mod p)}`, then reports `t` and the equation `x = t + k*s (mod q)`. The `--json report.json` option stores a detailed report with intermediate values and failures. Algorithm resource limits are configurable through `--max-iterations`, `--restarts`, `--max-table-entries`, `--base-bound`, `--max-base-bound`, `--max-relations`, and `--max-operations`.
 
-The program validates that `p` passes a Miller–Rabin probable-prime test, checks the supplied exponent relation and subgroup membership of `b`, and verifies each candidate logarithm by modular exponentiation. For values above 64 bits, the implemented Miller–Rabin screen is probabilistic, not a primality certificate. Expected algorithm failures and resource-limit exhaustion are reported per method; invalid CLI combinations are rejected by `argparse`.
+The program validates that `p` passes a Miller–Rabin probable-prime test, checks the supplied exponent relation and subgroup membership of `b`, and verifies each candidate logarithm by modular exponentiation. For values above 64 bits, the implemented Miller–Rabin screen is probabilistic, not a primality certificate. Large composite subgroup orders are rejected unless their factorization is available; this avoids unbounded trial division during validation. Expected algorithm failures and resource-limit exhaustion are reported per method; invalid CLI combinations are rejected by `argparse`.
 
 ## Variant 50 note
 

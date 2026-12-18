@@ -4,6 +4,7 @@ from C54.discrete_log import (
     DiscreteLogProblem,
     DiscreteLogSolver,
     InvalidInputError,
+    NoSolutionError,
     ResourceLimitError,
 )
 
@@ -41,8 +42,16 @@ class DiscreteLogTests(unittest.TestCase):
             DiscreteLogProblem(2, 8, 13, 6)
 
     def test_target_outside_subgroup(self):
+        with self.assertRaises(NoSolutionError):
+            DiscreteLogProblem(3, 2, 13, 3)
+
+    def test_reject_non_prime_modulus(self):
         with self.assertRaises(InvalidInputError):
-            DiscreteLogProblem(2, 5, 13, 4)
+            DiscreteLogProblem(2, 8, 15, 4)
+
+    def test_log_outside_required_interval(self):
+        with self.assertRaises(NoSolutionError):
+            DiscreteLogProblem(2, 2, 13, 12)
 
     def test_resource_limit(self):
         large = DiscreteLogProblem(3, 5, 592786665205807477199, 296393332602903738599)
