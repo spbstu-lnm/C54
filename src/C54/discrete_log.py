@@ -211,6 +211,11 @@ def _solve_index_calculus_relations(
             break
     if len(pivots) != variables:
         return None
+    # Reject an inconsistent overdetermined system rather than returning a
+    # solution that satisfies only the selected pivot rows.
+    for reduced_row in matrix:
+        if all(value % modulus == 0 for value in reduced_row[:-1]) and reduced_row[-1] % modulus:
+            return None
     solution = [0] * variables
     for index, column in enumerate(pivots):
         solution[column] = matrix[index][-1] % modulus
@@ -717,6 +722,11 @@ class DiscreteLogSolver:
                 exponent = 0
                 stage_operations = 0
                 smooth_count = 0
+                target_v = 0
+                target_value = None
+                target_vector = None
+                target_smooth_count = 0
+                target_operations = 0
                 expansion_reason = "initial factor base" if len(bounds_tried) == 1 else expansion_reason
                 reporter.emit(
                     force=True,
