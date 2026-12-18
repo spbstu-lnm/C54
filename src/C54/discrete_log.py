@@ -790,23 +790,23 @@ class DiscreteLogSolver:
                         smooth_relations_per_operation=smooth_rate,
                         estimated_remaining_seconds=eta,
                     )
-                if logs is not None:
-                    break
-                expansion_reason = (
-                    f"rank was insufficient after {exponent} powers; enlarge B from {bound} to {bound * 2}"
-                )
-                if bound >= self.p - 1:
-                    raise ResourceLimitError(
-                        "factor-base exhausted all eligible prime residues modulo p",
-                        partial_result("base_exhausted", expansion_reason),
+                if logs is None:
+                    expansion_reason = (
+                        f"rank was insufficient after {exponent} powers; enlarge B from {bound} to {bound * 2}"
                     )
-                next_bound = min(bound * 2, self.p - 1)
-                if max_bound is not None and next_bound > max_bound:
-                    raise ResourceLimitError(
-                        "factor-base bound limit reached",
-                        partial_result("limit_reached", expansion_reason),
-                    )
-                bound = next_bound
+                    if bound >= self.p - 1:
+                        raise ResourceLimitError(
+                            "factor-base exhausted all eligible prime residues modulo p",
+                            partial_result("base_exhausted", expansion_reason),
+                        )
+                    next_bound = min(bound * 2, self.p - 1)
+                    if max_bound is not None and next_bound > max_bound:
+                        raise ResourceLimitError(
+                            "factor-base bound limit reached",
+                            partial_result("limit_reached", expansion_reason),
+                        )
+                    bound = next_bound
+                    continue
 
                 phase = "searching target smooth power"
                 target_v = 0
