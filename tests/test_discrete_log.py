@@ -63,6 +63,8 @@ class DiscreteLogTests(unittest.TestCase):
         self.assertIn("target_exponent_vector", result.details)
         self.assertIn("linear_algebra", result.details)
         self.assertIn("linear_congruence_method", result.details)
+        self.assertIn("factor_base_history", result.details)
+        self.assertGreaterEqual(len(result.details["factor_base_history"]), 1)
 
     def test_factor_base_keyboard_interrupt_preserves_data(self):
         prime_order_problem = DiscreteLogProblem(2, 4, 7, 3)
@@ -77,6 +79,7 @@ class DiscreteLogTests(unittest.TestCase):
         self.assertEqual(result.status, "interrupted")
         self.assertIn("factor_base_size", result.details)
         self.assertIn("estimated_remaining_seconds", result.details)
+        self.assertIn("factor_base_history", result.details)
 
     def test_invalid_order(self):
         with self.assertRaises(InvalidInputError):
