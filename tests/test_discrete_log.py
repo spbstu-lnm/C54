@@ -42,8 +42,13 @@ class DiscreteLogTests(unittest.TestCase):
         self.assertTrue(result.details["trace_first"][0]["log_a_c"] is not None)
 
     def test_pollard_keyboard_interrupt_preserves_trace(self):
+        calls = 0
+
         def interrupt(_status):
-            raise KeyboardInterrupt
+            nonlocal calls
+            calls += 1
+            if calls >= 2:
+                raise KeyboardInterrupt
 
         with self.assertRaises(AlgorithmInterrupted) as context:
             self.solver.solve_pollard_rho(seed=1, status_interval=0, progress=interrupt)
@@ -51,6 +56,8 @@ class DiscreteLogTests(unittest.TestCase):
         self.assertEqual(result.status, "interrupted")
         self.assertIn("trace_first", result.details)
         self.assertIn("estimated_remaining_seconds", result.details)
+        self.assertIsInstance(result.details["trace_first"][0]["log_a_c"], str)
+        self.assertIsInstance(result.details["trace_first"][0]["log_a_d"], str)
 
     def test_factor_base(self):
         prime_order_problem = DiscreteLogProblem(2, 4, 7, 3)
