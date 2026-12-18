@@ -623,6 +623,7 @@ class DiscreteLogSolver:
         bound = max(3, initial_bound)
         operations = 0
         bounds_tried: list[int] = []
+        base_history: list[dict[str, object]] = []
         base: list[int] = []
         relations: list[tuple[int, list[int]]] = []
         relation_samples: list[tuple[int, int, list[int]]] = []
@@ -665,6 +666,7 @@ class DiscreteLogSolver:
                     "initial_bound": initial_bound,
                     "used_bound": bound,
                     "bounds_tried": bounds_tried,
+                    "factor_base_history": base_history,
                     "bound_expansion_reason": expansion_reason,
                     "factor_base": base_display,
                     "factor_base_size": len(base),
@@ -716,6 +718,17 @@ class DiscreteLogSolver:
                         base.append(prime)
                         seen_residues.add(residue)
                 bounds_tried.append(bound)
+                base_history.append(
+                    {
+                        "bound": bound,
+                        "base": base if len(base) <= 100 else None,
+                        "size": len(base),
+                        "first": base[:5],
+                        "last": base[-5:],
+                        "last_element": base[-1] if base else None,
+                        "selection_reason": expansion_reason,
+                    }
+                )
                 relations = []
                 relation_samples = []
                 logs = None
@@ -756,6 +769,7 @@ class DiscreteLogSolver:
                 # if the current base fails to yield full rank, the base is enlarged.
                 stage_search_threshold = min(self.q, max(1_000, len(base) * 100))
                 check_rank_every = max(1, len(base) // 4)
+                phase = "collecting a^u smooth relations"
                 while exponent < stage_search_threshold:
                     value = pow(self.a, exponent, self.p)
                     vector = _factor_over_base(value, base)
