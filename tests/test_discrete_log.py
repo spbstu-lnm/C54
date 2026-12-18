@@ -1,6 +1,8 @@
 import unittest
 
+from C54.cli import _build_parser
 from C54.discrete_log import (
+    AlgorithmInterrupted,
     DiscreteLogProblem,
     DiscreteLogSolver,
     InvalidInputError,
@@ -15,27 +17,66 @@ class DiscreteLogTests(unittest.TestCase):
         self.solver = DiscreteLogSolver(self.problem)
 
     def test_gelfond(self):
-        result = self.solver.solve_gelfond(max_entries=100)
+        result = self.solver.solve_gelfond()
         self.assertEqual(result.x, 3)
         self.assertEqual(pow(2, result.x, 13), 8)
         self.assertEqual(result.details["database_first"][0], (0, 8))
         self.assertIn("x = t + k*s", result.details["equation"])
 
+    def test_gelfond_keyboard_interrupt_preserves_table(self):
+        def interrupt(_status):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(AlgorithmInterrupted) as context:
+            self.solver.solve_gelfond(status_interval=0, progress=interrupt)
+        result = context.exception.result
+        self.assertEqual(result.status, "interrupted")
+        self.assertIn("database_first", result.details)
+        self.assertIn("estimated_remaining_seconds", result.details)
+
     def test_pollard_rho(self):
-        result = self.solver.solve_pollard_rho(max_iterations=1000, restarts=4, seed=1)
+        result = self.solver.solve_pollard_rho(seed=1)
         self.assertEqual(result.x, 3)
         self.assertEqual(pow(2, result.x, 13), 8)
-        self.assertEqual(len(result.details["collision_c"]), 3)
+        self.assertIn("trace_first", result.details)
+        self.assertTrue(result.details["trace_first"][0]["log_a_c"] is not None)
+
+    def test_pollard_keyboard_interrupt_preserves_trace(self):
+        def interrupt(_status):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(AlgorithmInterrupted) as context:
+            self.solver.solve_pollard_rho(seed=1, status_interval=0, progress=interrupt)
+        result = context.exception.result
+        self.assertEqual(result.status, "interrupted")
+        self.assertIn("trace_first", result.details)
+        self.assertIn("estimated_remaining_seconds", result.details)
 
     def test_factor_base(self):
         prime_order_problem = DiscreteLogProblem(2, 4, 7, 3)
         result = DiscreteLogSolver(prime_order_problem).solve_factor_base(
-            initial_bound=5, max_bound=20, max_relations=100, max_operations=10000
+            initial_bound=5, status_interval=0
         )
         self.assertEqual(result.x, 2)
         self.assertEqual(pow(2, result.x, 7), 4)
         self.assertIn("factor_base", result.details)
         self.assertIn("target_exponent_vector", result.details)
+        self.assertIn("linear_algebra", result.details)
+        self.assertIn("linear_congruence_method", result.details)
+
+    def test_factor_base_keyboard_interrupt_preserves_data(self):
+        prime_order_problem = DiscreteLogProblem(2, 4, 7, 3)
+        solver = DiscreteLogSolver(prime_order_problem)
+
+        def interrupt(_status):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(AlgorithmInterrupted) as context:
+            solver.solve_factor_base(initial_bound=5, status_interval=0, progress=interrupt)
+        result = context.exception.result
+        self.assertEqual(result.status, "interrupted")
+        self.assertIn("factor_base_size", result.details)
+        self.assertIn("estimated_remaining_seconds", result.details)
 
     def test_invalid_order(self):
         with self.assertRaises(InvalidInputError):
@@ -53,11 +94,19 @@ class DiscreteLogTests(unittest.TestCase):
         with self.assertRaises(NoSolutionError):
             DiscreteLogProblem(2, 2, 13, 12)
 
-    def test_resource_limit(self):
+    def test_optional_limits_are_unset_by_default(self):
+        args = _build_parser().parse_args(["--a", "2", "--b", "8", "--p", "13", "--q", "12"])
+        self.assertIsNone(args.max_iterations)
+        self.assertIsNone(args.max_restarts)
+        self.assertIsNone(args.max_table_entries)
+        self.assertIsNone(args.max_operations)
+        self.assertFalse(hasattr(args, "variant_file"))
+
+    def test_gelfond_optional_limit(self):
         large = DiscreteLogProblem(3, 5, 592786665205807477199, 296393332602903738599)
         with self.assertRaises(ResourceLimitError) as context:
             DiscreteLogSolver(large).solve_gelfond(max_entries=1000)
-        self.assertGreater(context.exception.details["required_entries"], 1000)
+        self.assertGreater(context.exception.result.details["required_entries"], 1000)
 
 
 if __name__ == "__main__":
