@@ -182,36 +182,45 @@ def main(argv: list[str] | None = None) -> int:
         "errors": [],
         "application_status": "completed",
     }
+    # Preflight Gelfond before starting any potentially long-running method,
+    # so --method all does not make the user wait for Pollard rho first.
+    gelfond_memory_assessment: dict[str, object] | None = None
+    gelfond_allocation_approved = True
+    if "gelfond" in selected:
+        gelfond_memory_assessment = solver.estimate_gelfond_memory()
+        available_memory = _available_memory_bytes()
+        gelfond_memory_assessment["available_memory_bytes"] = available_memory
+        gelfond_memory_assessment["available_memory_human"] = _format_bytes(available_memory)
+        gelfond_memory_assessment["memory_sufficient"] = (
+            available_memory is not None
+            and int(gelfond_memory_assessment["estimated_peak_bytes"]) <= available_memory
+        )
+        gelfond_allocation_approved = _confirm_gelfond_memory(
+            gelfond_memory_assessment,
+            available_memory,
+        )
+
     interrupted = False
     failed = False
     try:
         for method in selected:
             try:
-                memory_assessment: dict[str, object] | None = None
-                if method == "gelfond":
-                    memory_assessment = solver.estimate_gelfond_memory()
-                    available_memory = _available_memory_bytes()
-                    memory_assessment["available_memory_bytes"] = available_memory
-                    memory_assessment["available_memory_human"] = _format_bytes(available_memory)
-                    memory_assessment["memory_sufficient"] = (
-                        available_memory is not None
-                        and int(memory_assessment["estimated_peak_bytes"]) <= available_memory
+                memory_assessment = gelfond_memory_assessment if method == "gelfond" else None
+                if method == "gelfond" and not gelfond_allocation_approved:
+                    result = RunResult(
+                        "Gelfond (baby-step giant-step)",
+                        None,
+                        0.0,
+                        0,
+                        "declined",
+                        {
+                            **(memory_assessment or {}),
+                            "conclusion": "The user declined the table allocation after the memory preflight.",
+                        },
                     )
-                    if not _confirm_gelfond_memory(memory_assessment, available_memory):
-                        result = RunResult(
-                            "Gelfond (baby-step giant-step)",
-                            None,
-                            0.0,
-                            0,
-                            "declined",
-                            {
-                                **memory_assessment,
-                                "conclusion": "The user declined the table allocation after the memory preflight.",
-                            },
-                        )
-                        report["results"].append(asdict(result))  # type: ignore[union-attr]
-                        _print_result(result)
-                        continue
+                    report["results"].append(asdict(result))  # type: ignore[union-attr]
+                    _print_result(result)
+                    continue
 
                 result = methods[method]()
                 if memory_assessment is not None:
