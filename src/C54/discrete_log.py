@@ -191,8 +191,10 @@ def _available_memory_bytes() -> int | None:
          "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
     ):
         try:
-            raw_limit = open(limit_path, encoding="ascii").read().strip()
-            raw_usage = open(usage_path, encoding="ascii").read().strip()
+            with open(limit_path, encoding="ascii") as limit_file:
+                raw_limit = limit_file.read().strip()
+            with open(usage_path, encoding="ascii") as usage_file:
+                raw_usage = usage_file.read().strip()
             if raw_limit != "max":
                 limit = int(raw_limit)
                 usage = int(raw_usage)

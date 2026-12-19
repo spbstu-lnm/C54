@@ -1,9 +1,7 @@
 import unittest
-
-from C54.cli import _build_parser
 from unittest.mock import patch
 
-from C54.cli import _confirm_gelfond_memory
+from C54.cli import _build_parser, _confirm_gelfond_memory
 from C54.discrete_log import (
     AlgorithmInterrupted,
     DiscreteLogProblem,
@@ -133,12 +131,26 @@ class DiscreteLogTests(unittest.TestCase):
         with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
             self.assertTrue(_confirm_gelfond_memory(estimate, 4096))
 
+    def test_gelfond_unknown_available_memory_requires_confirmation(self):
+        estimate = {"estimated_peak_bytes": 2 * 1024**3}
+        with patch("builtins.input", return_value="n"):
+            self.assertFalse(_confirm_gelfond_memory(estimate, None))
+
+    def test_ctrl_c_during_memory_prompt_propagates(self):
+        estimate = {"estimated_peak_bytes": 2 * 1024**3}
+        with patch("builtins.input", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                _confirm_gelfond_memory(estimate, 1024**3)
+
     def test_optional_limits_are_unset_by_default(self):
         args = _build_parser().parse_args(["--a", "2", "--b", "8", "--p", "13", "--q", "12"])
         self.assertIsNone(args.max_iterations)
         self.assertIsNone(args.max_restarts)
         self.assertIsNone(args.max_table_entries)
         self.assertIsNone(args.max_operations)
+        self.assertIsNone(args.max_relations)
+        self.assertIsNone(args.max_base_bound)
+        self.assertIsNone(args.max_target_exponent)
         self.assertFalse(hasattr(args, "variant_file"))
 
     def test_gelfond_optional_limit(self):
