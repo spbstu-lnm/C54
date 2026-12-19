@@ -70,15 +70,18 @@ def _confirm_gelfond_memory(
     available_memory_bytes: int | None,
 ) -> bool:
     required = int(memory_estimate["estimated_peak_bytes"])
-    if available_memory_bytes is not None and required <= available_memory_bytes:
-        return True
-
     print("\n[Gelfond] Memory preflight:", file=sys.stderr)
     print(f"  estimated peak RAM: {_format_bytes(required)}", file=sys.stderr)
     if available_memory_bytes is None:
         print("  available RAM: could not be determined", file=sys.stderr)
     else:
         print(f"  available RAM: {_format_bytes(available_memory_bytes)}", file=sys.stderr)
+
+    if available_memory_bytes is not None and required <= available_memory_bytes:
+        print("  assessment: available RAM appears sufficient; continuing.", file=sys.stderr)
+        return True
+
+    if available_memory_bytes is not None:
         print(
             f"  estimated shortage: {_format_bytes(required - available_memory_bytes)}",
             file=sys.stderr,
