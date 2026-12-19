@@ -116,6 +116,18 @@ class DiscreteLogTests(unittest.TestCase):
         self.assertGreater(large["estimated_peak_bytes"], small["estimated_peak_bytes"])
         self.assertGreaterEqual(large["safety_factor"], 1.0)
 
+    def test_gelfond_memory_estimate_falls_back_when_getsizeof_is_unsupported(self):
+        with patch("C54.discrete_log.sys.getsizeof", side_effect=TypeError("not supported")):
+            estimate = self.solver.estimate_gelfond_memory()
+
+        self.assertEqual(
+            estimate["measurement_method"],
+            "portable conservative fallback (sys.getsizeof unavailable)",
+        )
+        self.assertIsNone(estimate["measured_sample_bytes"])
+        self.assertGreater(estimate["estimated_bytes_per_entry"], 384)
+        self.assertGreater(estimate["estimated_peak_bytes"], 0)
+
     def test_gelfond_memory_confirmation_defaults_to_no(self):
         estimate = {"estimated_peak_bytes": 2 * 1024**3}
         with patch("builtins.input", return_value="n"):

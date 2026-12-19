@@ -372,31 +372,54 @@ class DiscreteLogSolver:
             sample_table.setdefault(value, k)
             sample_records.append((k, value))
 
-        baseline = sys.getsizeof({}) + sys.getsizeof([])
-        measured = sys.getsizeof(sample_table) + sys.getsizeof(sample_records)
-        measured += sum(
-            sys.getsizeof(k) + sys.getsizeof(value) + sys.getsizeof(record)
-            for record in sample_records
-            for k, value in (record,)
-        )
-        per_entry = max(1, math.ceil((measured - baseline) / sample_count))
-        raw_estimate = baseline + per_entry * entries
+        try:
+            baseline = sys.getsizeof({}) + sys.getsizeof([])
+            measured = sys.getsizeof(sample_table) + sys.getsizeof(sample_records)
+            measured += sum(
+                sys.getsizeof(k) + sys.getsizeof(value) + sys.getsizeof(record)
+                for record in sample_records
+                for k, value in (record,)
+            )
+            per_entry = max(1, math.ceil((measured - baseline) / sample_count))
+            raw_estimate = baseline + per_entry * entries
+            measurement_method = "sys.getsizeof sample"
+            memory_model = (
+                "Empirical sys.getsizeof sample of the implementation's dict[int, int] "
+                "and list[tuple[int, int]], including shared integer objects."
+            )
+        except (TypeError, NotImplementedError):
+            # PyPy deliberately does not implement sys.getsizeof for many built-in
+            # objects. Use a conservative structural model instead of failing.
+            # It accounts for dict hash/index storage, list references, tuple
+            # containers, object headers, and the payload of both large integers.
+            pointer_bytes = 8 if sys.maxsize > 2**32 else 4
+            integer_payload_bytes = math.ceil(entries.bit_length() / 8)
+            integer_payload_bytes += math.ceil(self.p.bit_length() / 8)
+            per_entry = 384 + integer_payload_bytes
+            baseline = 0
+            measured = None
+            raw_estimate = per_entry * entries
+            measurement_method = "portable conservative fallback (sys.getsizeof unavailable)"
+            memory_model = (
+                "Conservative per-entry structural estimate: 384 bytes for dictionary/list/"
+                "tuple/object overhead plus the byte payload of both integer values. "
+                f"Pointer width assumed: {pointer_bytes} bytes. "
+                "Used because this Python runtime does not support sys.getsizeof."
+            )
+
         estimated_peak = math.ceil(raw_estimate * safety_factor)
 
         return {
             "s": entries,
             "sample_entries": sample_count,
             "measured_sample_bytes": measured,
+            "measurement_method": measurement_method,
             "estimated_bytes_per_entry": per_entry,
             "raw_estimated_bytes": raw_estimate,
             "safety_factor": safety_factor,
             "estimated_peak_bytes": estimated_peak,
             "estimated_peak_human": _format_bytes(estimated_peak),
-            "memory_model": (
-                "Empirical sys.getsizeof sample of the implementation's dict[int, int] "
-                "and list[tuple[int, int]], including shared integer objects; "
-                "a 30% safety margin is applied."
-            ),
+            "memory_model": memory_model,
         }
 
     def solve_gelfond(
