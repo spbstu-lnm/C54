@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import ctypes
 import math
+import os
 import random
+import sys
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -175,6 +178,84 @@ def _primes_up_to(limit: int) -> list[int]:
     return [value for value, flag in enumerate(sieve) if flag]
 
 
+
+
+def _available_memory_bytes() -> int | None:
+    """Return the minimum known available RAM across the host and its cgroup."""
+    available: list[int] = []
+
+    # Linux containers may have a much smaller memory cgroup than the host.
+    for limit_path, usage_path in (
+        ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
+        ("/sys/fs/cgroup/memory/memory.limit_in_bytes",
+         "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
+    ):
+        try:
+            raw_limit = open(limit_path, encoding="ascii").read().strip()
+            raw_usage = open(usage_path, encoding="ascii").read().strip()
+            if raw_limit != "max":
+                limit = int(raw_limit)
+                usage = int(raw_usage)
+                # cgroup v1 uses a huge sentinel value for "unlimited".
+                if 0 < limit < 1 << 60:
+                    available.append(max(0, limit - usage))
+        except (OSError, ValueError):
+            pass
+
+    if os.name == "nt":
+        class _MemoryStatusEx(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        try:
+            status = _MemoryStatusEx()
+            status.dwLength = ctypes.sizeof(status)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                available.append(int(status.ullAvailPhys))
+        except (AttributeError, OSError):
+            pass
+    else:
+        try:
+            page_size = int(os.sysconf("SC_PAGE_SIZE"))
+            available_pages = int(os.sysconf("SC_AVPHYS_PAGES"))
+            available.append(page_size * available_pages)
+        except (AttributeError, OSError, ValueError):
+            pass
+
+    # psutil is optional and is used only when the platform APIs above fail.
+    if not available:
+        try:
+            import psutil  # type: ignore[import-not-found]
+
+            available.append(int(psutil.virtual_memory().available))
+        except ImportError:
+            pass
+
+    return min(available) if available else None
+
+
+def _format_bytes(value: int | None) -> str:
+    if value is None:
+        return "unknown"
+    units = ("B", "KiB", "MiB", "GiB", "TiB", "PiB")
+    amount = float(value)
+    unit = units[0]
+    for unit in units:
+        if amount < 1024 or unit == units[-1]:
+            break
+        amount /= 1024
+    return f"{amount:,.2f} {unit}"
+
+
 def _solve_index_calculus_relations(
     relations: list[tuple[int, list[int]]], variables: int, modulus: int
 ) -> list[int] | None:
@@ -260,6 +341,62 @@ class DiscreteLogSolver:
     def _rho_order(self) -> int:
         return self.q
 
+    def estimate_gelfond_memory(
+        self,
+        sample_entries: int = 2048,
+        safety_factor: float = 1.30,
+    ) -> dict[str, object]:
+        """Estimate peak RAM for the actual dict + record-list table representation.
+
+        A small representative table is allocated and measured with sys.getsizeof.
+        The estimate includes the dictionary, list, tuples, and integer objects,
+        then adds a safety margin for allocator and dictionary-capacity variance.
+        """
+        if sample_entries <= 0:
+            raise ValueError("sample_entries must be positive")
+        if safety_factor < 1.0:
+            raise ValueError("safety_factor must be at least 1.0")
+
+        entries = math.isqrt(self.q - 1) + 1
+        sample_count = min(entries, sample_entries)
+        sample_table: dict[int, int] = {}
+        sample_records: list[tuple[int, int]] = []
+        key_offset = 1 << max(1, entries.bit_length() - 1)
+        value_offset = 1 << max(1, self.p.bit_length() - 1)
+
+        for index in range(sample_count):
+            k = key_offset + index
+            value = value_offset + index
+            sample_table.setdefault(value, k)
+            sample_records.append((k, value))
+
+        baseline = sys.getsizeof({}) + sys.getsizeof([])
+        measured = sys.getsizeof(sample_table) + sys.getsizeof(sample_records)
+        measured += sum(
+            sys.getsizeof(k) + sys.getsizeof(value) + sys.getsizeof(record)
+            for record in sample_records
+            for k, value in (record,)
+        )
+        per_entry = max(1, math.ceil((measured - baseline) / sample_count))
+        raw_estimate = baseline + per_entry * entries
+        estimated_peak = math.ceil(raw_estimate * safety_factor)
+
+        return {
+            "s": entries,
+            "sample_entries": sample_count,
+            "measured_sample_bytes": measured,
+            "estimated_bytes_per_entry": per_entry,
+            "raw_estimated_bytes": raw_estimate,
+            "safety_factor": safety_factor,
+            "estimated_peak_bytes": estimated_peak,
+            "estimated_peak_human": _format_bytes(estimated_peak),
+            "memory_model": (
+                "Empirical sys.getsizeof sample of the implementation's dict[int, int] "
+                "and list[tuple[int, int]], including shared integer objects; "
+                "a 30% safety margin is applied."
+            ),
+        }
+
     def solve_gelfond(
         self,
         max_entries: int | None = None,
@@ -271,7 +408,8 @@ class DiscreteLogSolver:
         started = time.perf_counter()
         order = self._rho_order()
         s = math.isqrt(order - 1) + 1
-        estimated_memory = s * 80
+        memory_estimate = self.estimate_gelfond_memory()
+        estimated_memory = int(memory_estimate["estimated_peak_bytes"])
         reporter = _Progress(algorithm, started, status_interval, progress)
         if max_entries is not None and s > max_entries:
             elapsed = time.perf_counter() - started
@@ -281,7 +419,7 @@ class DiscreteLogSolver:
                     "s": s,
                     "required_entries": s,
                     "max_entries": max_entries,
-                    "estimated_memory_bytes_rough": estimated_memory,
+                    **memory_estimate,
                     "complexity": "O(s) time and O(s) memory, s = ceil(sqrt(q))",
                     "conclusion": "The explicitly configured table-size limit was reached before allocation.",
                 },
@@ -305,8 +443,9 @@ class DiscreteLogSolver:
                 s=s,
                 completed=0,
                 total=s,
-                estimated_memory_bytes_rough=estimated_memory,
-                warning="No implicit memory cap is applied; interrupt with Ctrl+C if necessary.",
+                estimated_memory_bytes=estimated_memory,
+                estimated_memory_human=_format_bytes(estimated_memory),
+                warning="No implicit memory cap is applied; CLI checks available RAM and asks before an over-budget allocation.",
             )
             for k in range(s):
                 table.setdefault(value, k)
@@ -359,6 +498,7 @@ class DiscreteLogSolver:
                                 "equation_method": "baby-step giant-step with a sorted table and modular exponentiation",
                                 "verification": f"{self.a}^{candidate} mod {self.p} = {self.b}",
                                 "conclusion": "A matching table entry gives a^t = b*a^(-k*s), hence a^(t+k*s)=b.",
+                                **memory_estimate,
                                 "complexity": "O(s) time and O(s) memory, s = ceil(sqrt(q))",
                             },
                         )
@@ -403,7 +543,7 @@ class DiscreteLogSolver:
                         "table_build_elapsed_seconds": table_elapsed,
                         "estimated_remaining_operations": remaining,
                         "estimated_remaining_seconds": eta,
-                        "estimated_memory_bytes_rough": estimated_memory,
+                        **memory_estimate,
                         "complexity": "O(s) time and O(s) memory, s = ceil(sqrt(q))",
                         "conclusion": "Interrupted by Ctrl+C; partial table and sequence progress are preserved.",
                     },

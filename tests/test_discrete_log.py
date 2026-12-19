@@ -1,6 +1,9 @@
 import unittest
 
 from C54.cli import _build_parser
+from unittest.mock import patch
+
+from C54.cli import _confirm_gelfond_memory
 from C54.discrete_log import (
     AlgorithmInterrupted,
     DiscreteLogProblem,
@@ -22,6 +25,8 @@ class DiscreteLogTests(unittest.TestCase):
         self.assertEqual(pow(2, result.x, 13), 8)
         self.assertEqual(result.details["database_first"][0], (0, 8))
         self.assertIn("x = t + k*s", result.details["equation"])
+        self.assertGreater(result.details["estimated_peak_bytes"], 0)
+        self.assertGreaterEqual(result.details["safety_factor"], 1.0)
 
     def test_gelfond_keyboard_interrupt_preserves_table(self):
         def interrupt(_status):
@@ -103,6 +108,30 @@ class DiscreteLogTests(unittest.TestCase):
     def test_log_outside_required_interval(self):
         with self.assertRaises(NoSolutionError):
             DiscreteLogProblem(2, 2, 13, 12)
+
+
+    def test_gelfond_memory_estimate_is_positive_and_scales(self):
+        small = self.solver.estimate_gelfond_memory()
+        large_problem = DiscreteLogProblem(3, 5, 592786665205807477199, 296393332602903738599)
+        large = DiscreteLogSolver(large_problem).estimate_gelfond_memory()
+        self.assertGreater(small["estimated_peak_bytes"], 0)
+        self.assertGreater(large["estimated_peak_bytes"], small["estimated_peak_bytes"])
+        self.assertGreaterEqual(large["safety_factor"], 1.0)
+
+    def test_gelfond_memory_confirmation_defaults_to_no(self):
+        estimate = {"estimated_peak_bytes": 2 * 1024**3}
+        with patch("builtins.input", return_value="n"):
+            self.assertFalse(_confirm_gelfond_memory(estimate, 1024**3))
+
+    def test_gelfond_memory_confirmation_accepts_yes(self):
+        estimate = {"estimated_peak_bytes": 2 * 1024**3}
+        with patch("builtins.input", return_value="y"):
+            self.assertTrue(_confirm_gelfond_memory(estimate, 1024**3))
+
+    def test_gelfond_skips_confirmation_when_ram_is_sufficient(self):
+        estimate = {"estimated_peak_bytes": 1024}
+        with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+            self.assertTrue(_confirm_gelfond_memory(estimate, 4096))
 
     def test_optional_limits_are_unset_by_default(self):
         args = _build_parser().parse_args(["--a", "2", "--b", "8", "--p", "13", "--q", "12"])

@@ -16,6 +16,8 @@ from .discrete_log import (
     DiscreteLogSolver,
     ResourceLimitError,
     RunResult,
+    _available_memory_bytes,
+    _format_bytes,
     _is_probable_prime,
 )
 
@@ -59,6 +61,34 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-target-exponent", type=int, default=None,
                         help="optional target-power search limit (default: unlimited)")
     return parser
+
+
+
+
+def _confirm_gelfond_memory(
+    memory_estimate: dict[str, object],
+    available_memory_bytes: int | None,
+) -> bool:
+    required = int(memory_estimate["estimated_peak_bytes"])
+    if available_memory_bytes is not None and required <= available_memory_bytes:
+        return True
+
+    print("\n[Gelfond] Memory preflight:", file=sys.stderr)
+    print(f"  estimated peak RAM: {_format_bytes(required)}", file=sys.stderr)
+    if available_memory_bytes is None:
+        print("  available RAM: could not be determined", file=sys.stderr)
+    else:
+        print(f"  available RAM: {_format_bytes(available_memory_bytes)}", file=sys.stderr)
+        print(
+            f"  estimated shortage: {_format_bytes(required - available_memory_bytes)}",
+            file=sys.stderr,
+        )
+    try:
+        answer = input("Available RAM appears insufficient. Allocate the table anyway? [y/N]: ")
+    except (EOFError, KeyboardInterrupt):
+        print("Gelfond allocation cancelled.", file=sys.stderr)
+        return False
+    return answer.strip().lower() in {"y", "yes"}
 
 
 def _write_result(report: dict[str, object], output: Path) -> None:
@@ -157,7 +187,38 @@ def main(argv: list[str] | None = None) -> int:
     try:
         for method in selected:
             try:
+                memory_assessment: dict[str, object] | None = None
+                if method == "gelfond":
+                    memory_assessment = solver.estimate_gelfond_memory()
+                    available_memory = _available_memory_bytes()
+                    memory_assessment["available_memory_bytes"] = available_memory
+                    memory_assessment["available_memory_human"] = _format_bytes(available_memory)
+                    memory_assessment["memory_sufficient"] = (
+                        available_memory is not None
+                        and int(memory_assessment["estimated_peak_bytes"]) <= available_memory
+                    )
+                    if not _confirm_gelfond_memory(memory_assessment, available_memory):
+                        result = RunResult(
+                            "Gelfond (baby-step giant-step)",
+                            None,
+                            0.0,
+                            0,
+                            "declined",
+                            {
+                                **memory_assessment,
+                                "conclusion": "The user declined the table allocation after the memory preflight.",
+                            },
+                        )
+                        report["results"].append(asdict(result))  # type: ignore[union-attr]
+                        _print_result(result)
+                        continue
+
                 result = methods[method]()
+                if memory_assessment is not None:
+                    result.details.update(memory_assessment)
+                    result.details["allocation_confirmed"] = (
+                        not bool(memory_assessment["memory_sufficient"])
+                    )
                 report["results"].append(asdict(result))  # type: ignore[union-attr]
                 _print_result(result)
                 if result.status == "limit_reached":
