@@ -88,8 +88,8 @@ def _confirm_gelfond_memory(
         )
     try:
         answer = input("Available RAM appears insufficient. Allocate the table anyway? [y/N]: ")
-    except (EOFError, KeyboardInterrupt):
-        print("Gelfond allocation cancelled.", file=sys.stderr)
+    except EOFError:
+        print("No confirmation input available; Gelfond allocation cancelled.", file=sys.stderr)
         return False
     return answer.strip().lower() in {"y", "yes"}
 
@@ -185,27 +185,27 @@ def main(argv: list[str] | None = None) -> int:
         "errors": [],
         "application_status": "completed",
     }
-    # Preflight Gelfond before starting any potentially long-running method,
-    # so --method all does not make the user wait for Pollard rho first.
-    gelfond_memory_assessment: dict[str, object] | None = None
-    gelfond_allocation_approved = True
-    if "gelfond" in selected:
-        gelfond_memory_assessment = solver.estimate_gelfond_memory()
-        available_memory = _available_memory_bytes()
-        gelfond_memory_assessment["available_memory_bytes"] = available_memory
-        gelfond_memory_assessment["available_memory_human"] = _format_bytes(available_memory)
-        gelfond_memory_assessment["memory_sufficient"] = (
-            available_memory is not None
-            and int(gelfond_memory_assessment["estimated_peak_bytes"]) <= available_memory
-        )
-        gelfond_allocation_approved = _confirm_gelfond_memory(
-            gelfond_memory_assessment,
-            available_memory,
-        )
-
     interrupted = False
     failed = False
     try:
+        # Preflight Gelfond before starting any potentially long-running method,
+        # so --method all does not make the user wait for Pollard rho first.
+        gelfond_memory_assessment: dict[str, object] | None = None
+        gelfond_allocation_approved = True
+        if "gelfond" in selected:
+            gelfond_memory_assessment = solver.estimate_gelfond_memory()
+            available_memory = _available_memory_bytes()
+            gelfond_memory_assessment["available_memory_bytes"] = available_memory
+            gelfond_memory_assessment["available_memory_human"] = _format_bytes(available_memory)
+            gelfond_memory_assessment["memory_sufficient"] = (
+                available_memory is not None
+                and int(gelfond_memory_assessment["estimated_peak_bytes"]) <= available_memory
+            )
+            gelfond_allocation_approved = _confirm_gelfond_memory(
+                gelfond_memory_assessment,
+                available_memory,
+            )
+
         for method in selected:
             try:
                 memory_assessment = gelfond_memory_assessment if method == "gelfond" else None
