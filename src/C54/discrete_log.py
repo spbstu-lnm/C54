@@ -874,6 +874,7 @@ class DiscreteLogSolver:
         elimination = _IncrementalModularElimination(self.q)
 
         relation_count = 0
+        relation_operations_total = 0
         relation_samples_first: list[tuple[int, int, list[int]]] = []
         relation_samples_last: deque[tuple[int, int, list[int]]] = deque(maxlen=5)
         exponent = 0
@@ -937,14 +938,18 @@ class DiscreteLogSolver:
                 if estimated_more_operations is not None and operation_rate else None
             )
 
+            cumulative_smooth_rate = (
+                relation_count / relation_operations_total
+                if relation_operations_total else 0.0
+            )
             target_rate_source = "measured target powers"
             target_rate = (
                 target_smooth_count / target_operations
                 if target_operations and target_smooth_count else 0.0
             )
             if not target_rate:
-                target_rate = smooth_rate
-                target_rate_source = "relation-collection fallback"
+                target_rate = cumulative_smooth_rate or smooth_rate
+                target_rate_source = "cumulative relation-collection fallback"
             estimated_target_operations = (
                 math.ceil(1 / target_rate) if target_rate else None
             )
@@ -985,6 +990,8 @@ class DiscreteLogSolver:
                     ),
                     "factorization_block_size": block_size,
                     "relations_count": relation_count,
+                    "relation_collection_operations": relation_operations_total,
+                    "cumulative_smooth_relations_per_operation": cumulative_smooth_rate,
                     "independent_relations_count": elimination.rank,
                     "linear_algebra_rank": elimination.rank,
                     "linear_algebra_variables": len(base),
@@ -1152,6 +1159,7 @@ class DiscreteLogSolver:
                         current_power = current_power * self.a % self.p
                         exponent += 1
                         operations += 1
+                        relation_operations_total += 1
                         stage_operations += 1
 
                         sparse_vector = _factor_over_base_sparse(value, base_blocks)
@@ -1342,8 +1350,8 @@ class DiscreteLogSolver:
                     )
                     if not target_rate:
                         target_rate = (
-                            stage_smooth_count / stage_operations
-                            if stage_operations else 0.0
+                            relation_count / relation_operations_total
+                            if relation_operations_total else 0.0
                         )
                     eta = (
                         1 / target_rate / operation_rate
