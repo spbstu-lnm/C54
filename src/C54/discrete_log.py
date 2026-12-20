@@ -864,6 +864,7 @@ class DiscreteLogSolver:
         started = time.perf_counter()
         reporter = _Progress(algorithm, started, status_interval, progress)
         bound = max(3, initial_bound)
+        last_base_scan_bound = 1
         block_size = 32
         operations = 0
         bounds_tried: list[int] = []
@@ -1028,15 +1029,17 @@ class DiscreteLogSolver:
             while True:
                 phase = "building factor base"
                 effective_bound = min(bound, self.p - 1)
-                expanded_base: list[int] = []
-                seen_residues: set[int] = set()
+                new_base_members: list[int] = []
                 for prime in _primes_up_to(effective_bound):
+                    if prime <= last_base_scan_bound:
+                        continue
                     residue = prime % self.p
-                    if residue == 1 or residue in seen_residues:
+                    if residue == 1:
                         continue
                     if pow(residue, self.q, self.p) == 1:
-                        expanded_base.append(prime)
-                        seen_residues.add(residue)
+                        new_base_members.append(prime)
+                last_base_scan_bound = effective_bound
+                expanded_base = base + new_base_members
 
                 if expanded_base[: len(base)] != base:
                     raise RuntimeError(
