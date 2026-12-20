@@ -144,25 +144,70 @@ def _is_probable_prime(number: int) -> bool:
     return True
 
 
-def _factor_over_base(value: int, base: list[int]) -> list[int] | None:
-    """Return prime exponents if abs(value) is B-smooth; otherwise return None."""
+def _build_factor_base_blocks(
+    base: list[int], block_size: int = 32
+) -> list[tuple[int, tuple[int, ...], int]]:
+    """Build small prime-product blocks for fast GCD-based smoothness tests."""
+    if block_size <= 0:
+        raise ValueError("block_size must be positive")
+    blocks: list[tuple[int, tuple[int, ...], int]] = []
+    for start in range(0, len(base), block_size):
+        primes = tuple(base[start : start + block_size])
+        blocks.append((start, primes, math.prod(primes)))
+    return blocks
+
+
+def _factor_over_base_sparse(
+    value: int,
+    blocks: list[tuple[int, tuple[int, ...], int]],
+) -> dict[int, int] | None:
+    """Return sparse prime exponents if abs(value) is B-smooth.
+
+    A GCD against the product of each 32-prime block avoids one Python-level
+    divisibility test per factor-base prime for most non-smooth residues.
+    """
     if value == 0:
         return None
+
     remainder = abs(value)
-    exponents: list[int] = []
-    for prime in base:
-        exponent = 0
-        while remainder % prime == 0:
-            remainder //= prime
-            exponent += 1
-        exponents.append(exponent)
+    if remainder == 1:
+        return {}
+
+    exponents: dict[int, int] = {}
+    for start, primes, block_product in blocks:
         if remainder == 1:
             break
-    if remainder != 1:
+        if math.gcd(remainder, block_product) == 1:
+            continue
+
+        for offset, prime in enumerate(primes):
+            exponent = 0
+            while remainder % prime == 0:
+                remainder //= prime
+                exponent += 1
+            if exponent:
+                exponents[start + offset] = exponent
+            if remainder == 1:
+                break
+
+    return exponents if remainder == 1 else None
+
+
+def _factor_over_base(
+    value: int,
+    base: list[int],
+    blocks: list[tuple[int, tuple[int, ...], int]] | None = None,
+) -> list[int] | None:
+    """Return a dense exponent vector if abs(value) is B-smooth."""
+    if blocks is None:
+        blocks = _build_factor_base_blocks(base)
+    sparse = _factor_over_base_sparse(value, blocks)
+    if sparse is None:
         return None
-    if len(exponents) < len(base):
-        exponents.extend([0] * (len(base) - len(exponents)))
-    return exponents
+    vector = [0] * len(base)
+    for index, exponent in sparse.items():
+        vector[index] = exponent
+    return vector
 
 
 def _primes_up_to(limit: int) -> list[int]:
@@ -258,51 +303,73 @@ def _format_bytes(value: int | None) -> str:
     return f"{amount:,.2f} {unit}"
 
 
-def _solve_index_calculus_relations(
-    relations: list[tuple[int, list[int]]], variables: int, modulus: int
-) -> list[int] | None:
-    """Solve A*logs = exponents over F_modulus by modular Gaussian elimination."""
-    matrix = [
-        [*(value % modulus for value in vector), exponent % modulus]
-        for exponent, vector in relations
-        if len(vector) == variables
-    ]
-    row = 0
-    pivots: list[int] = []
-    for column in range(variables):
-        pivot = next(
-            (index for index in range(row, len(matrix)) if matrix[index][column] % modulus),
-            None,
-        )
-        if pivot is None:
-            continue
-        matrix[row], matrix[pivot] = matrix[pivot], matrix[row]
-        inverse = pow(matrix[row][column], -1, modulus)
-        matrix[row] = [(value * inverse) % modulus for value in matrix[row]]
-        for index in range(len(matrix)):
-            if index == row:
-                continue
-            multiplier = matrix[index][column] % modulus
-            if multiplier:
-                matrix[index] = [
-                    (left - multiplier * right) % modulus
-                    for left, right in zip(matrix[index], matrix[row])
-                ]
-        pivots.append(column)
-        row += 1
-        if row == len(matrix):
-            break
-    if len(pivots) != variables:
-        return None
-    # Reject an inconsistent overdetermined system rather than returning a
-    # solution that satisfies only the selected pivot rows.
-    for reduced_row in matrix:
-        if all(value % modulus == 0 for value in reduced_row[:-1]) and reduced_row[-1] % modulus:
+class _IncrementalModularElimination:
+    """Incremental sparse row-echelon elimination over the prime field F_q."""
+
+    def __init__(self, modulus: int) -> None:
+        self.modulus = modulus
+        self.pivot_rows: dict[int, tuple[dict[int, int], int]] = {}
+        self.inconsistent_rows = 0
+
+    @property
+    def rank(self) -> int:
+        return len(self.pivot_rows)
+
+    def add(self, coefficients: dict[int, int], right_hand_side: int) -> bool:
+        """Insert one sparse equation; return True only when rank increases."""
+        row = {
+            column: value % self.modulus
+            for column, value in coefficients.items()
+            if value % self.modulus
+        }
+        rhs = right_hand_side % self.modulus
+
+        while row:
+            pivot = min(row)
+            pivot_value = row[pivot]
+            existing = self.pivot_rows.get(pivot)
+            if existing is None:
+                inverse = pow(pivot_value, -1, self.modulus)
+                normalized = {
+                    column: value * inverse % self.modulus
+                    for column, value in row.items()
+                }
+                self.pivot_rows[pivot] = (
+                    normalized,
+                    rhs * inverse % self.modulus,
+                )
+                return True
+
+            pivot_row, pivot_rhs = existing
+            multiplier = pivot_value
+            for column, value in pivot_row.items():
+                updated = (row.get(column, 0) - multiplier * value) % self.modulus
+                if updated:
+                    row[column] = updated
+                else:
+                    row.pop(column, None)
+            rhs = (rhs - multiplier * pivot_rhs) % self.modulus
+
+        if rhs:
+            self.inconsistent_rows += 1
+        return False
+
+    def solution(self, variable_count: int) -> list[int] | None:
+        """Back-substitute a full-rank echelon system."""
+        if self.rank != variable_count:
             return None
-    solution = [0] * variables
-    for index, column in enumerate(pivots):
-        solution[column] = matrix[index][-1] % modulus
-    return solution
+        if any(column not in self.pivot_rows for column in range(variable_count)):
+            return None
+
+        solution = [0] * variable_count
+        for pivot in range(variable_count - 1, -1, -1):
+            row, rhs = self.pivot_rows[pivot]
+            residual = rhs
+            for column, coefficient in row.items():
+                if column != pivot:
+                    residual -= coefficient * solution[column]
+            solution[pivot] = residual % self.modulus
+        return solution
 
 
 class _Progress:
@@ -787,55 +854,115 @@ class DiscreteLogSolver:
         status_interval: float = 10.0,
         progress: ProgressCallback | None = None,
     ) -> RunResult:
-        """Index-calculus method with adaptive B and no default search limit."""
+        """Index calculus with adaptive B, preserved relations, and sparse elimination."""
         algorithm = "Factor-base (index calculus)"
         if not _is_probable_prime(self.q):
             raise InvalidInputError(
                 "the factor-base implementation solves its linear system over F_q and requires prime q"
             )
+
         started = time.perf_counter()
         reporter = _Progress(algorithm, started, status_interval, progress)
         bound = max(3, initial_bound)
+        block_size = 32
         operations = 0
         bounds_tried: list[int] = []
         base_history: list[dict[str, object]] = []
         base: list[int] = []
-        relations: list[tuple[int, list[int]]] = []
-        relation_samples: list[tuple[int, int, list[int]]] = []
+        base_blocks: list[tuple[int, tuple[int, ...], int]] = []
+        elimination = _IncrementalModularElimination(self.q)
+
+        relation_count = 0
+        relation_samples_first: list[tuple[int, int, list[int]]] = []
+        relation_samples_last: deque[tuple[int, int, list[int]]] = deque(maxlen=5)
         exponent = 0
-        target_v = 0
-        target_value: int | None = None
-        target_vector: list[int] | None = None
-        logs: list[int] | None = None
+        current_power = 1
+
         phase = "building factor base"
         expansion_reason = "initial factor base"
         stage_operations = 0
-        smooth_count = 0
+        stage_smooth_count = 0
+        stage_rank_gains = 0
+        target_v = 0
+        target_value: int | None = None
+        target_vector_sparse: dict[int, int] | None = None
         target_smooth_count = 0
         target_operations = 0
+        logs: list[int] | None = None
         linear_congruence: str | None = None
 
-        def partial_result(status: str, conclusion: str, x: int | None = None) -> RunResult:
+        def dense_vector(
+            sparse: dict[int, int], variable_count: int
+        ) -> list[int]:
+            vector = [0] * variable_count
+            for index, value in sparse.items():
+                vector[index] = value
+            return vector
+
+        def padded_samples(
+            samples: list[tuple[int, int, list[int]]] | deque[tuple[int, int, list[int]]]
+        ) -> list[tuple[int, int, list[int]]]:
+            result: list[tuple[int, int, list[int]]] = []
+            for sample_u, sample_value, sample_vector in samples:
+                vector = sample_vector + [0] * max(0, len(base) - len(sample_vector))
+                result.append((sample_u, sample_value, vector))
+            return result
+
+        def partial_result(
+            status: str, conclusion: str, x: int | None = None
+        ) -> RunResult:
             elapsed = time.perf_counter() - started
-            smooth_rate = smooth_count / stage_operations if stage_operations else 0.0
-            required_relations = len(base) + 1
-            missing_relations = max(0, required_relations - len(relations))
             operation_rate = operations / elapsed if elapsed else 0.0
-            estimated_more_operations = math.ceil(missing_relations / smooth_rate) if smooth_rate else None
+            smooth_rate = (
+                stage_smooth_count / stage_operations if stage_operations else 0.0
+            )
+            rank_gain_rate = (
+                stage_rank_gains / stage_operations if stage_operations else 0.0
+            )
+            independence_rate = (
+                stage_rank_gains / stage_smooth_count if stage_smooth_count else 0.0
+            )
+            missing_rank = max(0, len(base) - elimination.rank)
+            estimated_more_smooth = (
+                math.ceil(missing_rank / independence_rate)
+                if missing_rank and independence_rate else None
+            )
+            estimated_more_operations = (
+                math.ceil(missing_rank / rank_gain_rate)
+                if missing_rank and rank_gain_rate else None
+            )
             eta_relations = (
                 estimated_more_operations / operation_rate
                 if estimated_more_operations is not None and operation_rate else None
             )
+
+            target_rate_source = "measured target powers"
             target_rate = (
                 target_smooth_count / target_operations
-                if target_smooth_count and target_operations
-                else smooth_rate
+                if target_operations and target_smooth_count else 0.0
             )
-            eta_target = (1 / target_rate) / operation_rate if target_rate and operation_rate else None
+            if not target_rate:
+                target_rate = smooth_rate
+                target_rate_source = "relation-collection fallback"
+            estimated_target_operations = (
+                math.ceil(1 / target_rate) if target_rate else None
+            )
+            eta_target = (
+                estimated_target_operations / operation_rate
+                if estimated_target_operations is not None and operation_rate else None
+            )
             eta = eta_target if phase == "searching target smooth power" else eta_relations
-            base_display = base if len(base) <= 100 else None
+            target_vector = (
+                dense_vector(target_vector_sparse, len(base))
+                if target_vector_sparse is not None else None
+            )
+
             return RunResult(
-                algorithm, x, elapsed, operations, status,
+                algorithm,
+                x,
+                elapsed,
+                operations,
+                status,
                 {
                     "phase": phase,
                     "initial_bound": initial_bound,
@@ -843,35 +970,56 @@ class DiscreteLogSolver:
                     "bounds_tried": bounds_tried,
                     "factor_base_history": base_history,
                     "bound_expansion_reason": expansion_reason,
-                    "factor_base": base_display,
+                    "factor_base": base if len(base) <= 100 else None,
                     "factor_base_size": len(base),
                     "factor_base_first": base[:5],
                     "factor_base_last": base[-5:],
                     "factor_base_last_element": base[-1] if base else None,
-                    "base_smoothness_criterion": "prime l belongs to B iff l is prime and l^q = 1 (mod p)",
-                    "relations_count": len(relations),
-                    "smooth_relations_first": relation_samples[:5],
-                    "smooth_relations_last": relation_samples[-5:],
+                    "base_smoothness_criterion": (
+                        "prime l belongs to B iff l is prime and l^q = 1 (mod p)"
+                    ),
+                    "factorization_method": (
+                        "block-GCD filtering with 32-prime products, followed by exact "
+                        "division only in blocks sharing a factor"
+                    ),
+                    "factorization_block_size": block_size,
+                    "relations_count": relation_count,
+                    "independent_relations_count": elimination.rank,
+                    "linear_algebra_rank": elimination.rank,
+                    "linear_algebra_variables": len(base),
+                    "inconsistent_relations_count": elimination.inconsistent_rows,
+                    "smooth_relations_first": padded_samples(relation_samples_first),
+                    "smooth_relations_last": padded_samples(relation_samples_last),
                     "last_exponent_u": exponent,
+                    "current_a_power": current_power,
                     "logarithms_of_base_primes": logs,
                     "target_exponent_v": target_v if target_v else None,
                     "target_smooth_value": target_value,
                     "target_exponent_vector": target_vector,
-                    "linear_algebra": "local modular Gaussian elimination over F_q; no external library",
+                    "linear_algebra": (
+                        "incremental sparse modular Gaussian elimination over F_q; "
+                        "local implementation, no external library"
+                    ),
                     "linear_congruence": linear_congruence,
                     "operations": operations,
                     "elapsed_seconds": elapsed,
                     "smooth_relations_per_operation": smooth_rate,
-                    "estimated_required_smooth_relations": required_relations,
-                    "estimated_additional_smooth_relations": missing_relations,
+                    "independent_relations_per_operation": rank_gain_rate,
+                    "independent_fraction_of_smooth_relations": independence_rate,
+                    "estimated_required_smooth_relations": len(base),
+                    "estimated_additional_smooth_relations": estimated_more_smooth,
+                    "estimated_additional_relation_operations": estimated_more_operations,
                     "estimated_required_target_smooth_powers": 1,
                     "estimated_target_smooth_probability": target_rate,
-                    "estimated_target_search_operations": (math.ceil(1 / target_rate) if target_rate else None),
-                    "estimated_additional_relation_operations": estimated_more_operations,
+                    "estimated_target_probability_source": target_rate_source,
+                    "estimated_target_search_operations": estimated_target_operations,
                     "estimated_remaining_seconds": eta,
                     "estimated_target_search_seconds": eta_target,
                     "operations_per_second": operation_rate,
-                    "complexity": "index calculus: smooth relation collection plus O(|B|^3) modular elimination",
+                    "complexity": (
+                        "index calculus: relation collection plus incremental sparse "
+                        "elimination (worst-case O(|B|^3), usually benefits from sparse rows)"
+                    ),
                     "conclusion": conclusion,
                 },
             )
@@ -879,19 +1027,32 @@ class DiscreteLogSolver:
         try:
             while True:
                 phase = "building factor base"
-                # Any integer represented as a residue modulo p is smaller than p.
-                # Exclude duplicate residues and the identity so B cannot contain
-                # redundant columns (or primes that cannot occur in a residue factorization).
-                base = []
-                seen_residues: set[int] = set()
                 effective_bound = min(bound, self.p - 1)
+                expanded_base: list[int] = []
+                seen_residues: set[int] = set()
                 for prime in _primes_up_to(effective_bound):
                     residue = prime % self.p
                     if residue == 1 or residue in seen_residues:
                         continue
                     if pow(residue, self.q, self.p) == 1:
-                        base.append(prime)
+                        expanded_base.append(prime)
                         seen_residues.add(residue)
+
+                if expanded_base[: len(base)] != base:
+                    raise RuntimeError(
+                        "factor-base extension changed the order of existing base elements"
+                    )
+                added_variables = len(expanded_base) - len(base)
+                base = expanded_base
+                if added_variables:
+                    base_blocks = _build_factor_base_blocks(base, block_size)
+                    logs = None
+                    target_v = 0
+                    target_value = None
+                    target_vector_sparse = None
+                    target_smooth_count = 0
+                    target_operations = 0
+
                 bounds_tried.append(bound)
                 base_history.append(
                     {
@@ -901,31 +1062,61 @@ class DiscreteLogSolver:
                         "first": base[:5],
                         "last": base[-5:],
                         "last_element": base[-1] if base else None,
+                        "variables_added": added_variables,
                         "selection_reason": expansion_reason,
                     }
                 )
-                relations = []
-                relation_samples = []
-                logs = None
-                exponent = 0
+
                 stage_operations = 0
-                smooth_count = 0
-                target_v = 0
-                target_value = None
-                target_vector = None
-                target_smooth_count = 0
-                target_operations = 0
-                expansion_reason = "initial factor base" if len(bounds_tried) == 1 else expansion_reason
+                stage_smooth_count = 0
+                stage_rank_gains = 0
                 reporter.emit(
                     force=True,
                     phase=phase,
                     bound=bound,
                     factor_base_size=len(base),
                     factor_base_last=base[-1] if base else None,
+                    variables_added=added_variables,
+                    preserved_relations=relation_count,
+                    preserved_rank=elimination.rank,
                     bound_expansion_reason=expansion_reason,
                 )
+
                 if not base:
-                    expansion_reason = "no non-identity prime residues satisfy l^q = 1 (mod p) in the current bound"
+                    if bound >= self.p - 1:
+                        raise ResourceLimitError(
+                            "factor-base exhausted all eligible prime residues modulo p",
+                            partial_result(
+                                "base_exhausted",
+                                "No eligible non-identity prime residues were found.",
+                            ),
+                        )
+                    expansion_reason = (
+                        "no non-identity prime residues satisfy l^q = 1 (mod p) in the current bound"
+                    )
+                    next_bound = min(bound * 2, self.p - 1)
+                    if max_bound is not None and next_bound > max_bound:
+                        raise ResourceLimitError(
+                            "factor-base bound limit reached",
+                            partial_result("limit_reached", expansion_reason),
+                        )
+                    bound = next_bound
+                    continue
+
+                stage_search_threshold = min(
+                    self.q, max(1_000, len(base) * 100)
+                )
+
+                # If an expanded interval contains no new factor-base primes,
+                # neither the relations nor target smoothness can change.
+                if (
+                    added_variables == 0
+                    and exponent >= stage_search_threshold
+                ):
+                    expansion_reason = (
+                        f"no new factor-base primes; retain rank "
+                        f"{elimination.rank}/{len(base)} and expand the bound"
+                    )
                     if bound >= self.p - 1:
                         raise ResourceLimitError(
                             "factor-base exhausted all eligible prime residues modulo p",
@@ -940,58 +1131,103 @@ class DiscreteLogSolver:
                     bound = next_bound
                     continue
 
-                # This is an adaptive base-selection threshold, not a runtime cap:
-                # if the current base fails to yield full rank, the base is enlarged.
-                stage_search_threshold = min(self.q, max(1_000, len(base) * 100))
-                check_rank_every = max(1, len(base) // 4)
-                phase = "collecting a^u smooth relations"
-                while exponent < stage_search_threshold:
-                    value = pow(self.a, exponent, self.p)
-                    vector = _factor_over_base(value, base)
-                    operations += 1
-                    stage_operations += 1
-                    exponent += 1
-                    if vector is not None:
-                        smooth_count += 1
-                        relations.append((exponent - 1, vector))
-                        relation_samples.append((exponent - 1, value, vector))
-                    if (
-                        len(relations) >= len(base)
-                        and len(relations) % check_rank_every == 0
-                    ):
-                        logs = _solve_index_calculus_relations(relations, len(base), self.q)
-                        if logs is not None:
-                            break
-                    if max_operations is not None and operations >= max_operations:
-                        raise ResourceLimitError(
-                            "factor-base operation limit reached",
-                            partial_result("limit_reached", "Explicit operation limit reached during relation collection."),
-                        )
-                    if max_relations is not None and len(relations) >= max_relations:
-                        raise ResourceLimitError(
-                            "factor-base relation limit reached",
-                            partial_result("limit_reached", "Explicit relation limit reached."),
-                        )
-                    elapsed = time.perf_counter() - started
-                    rate = operations / elapsed if elapsed else 0.0
-                    smooth_rate = smooth_count / stage_operations if stage_operations else 0.0
-                    missing = max(0, len(base) - len(relations))
-                    additional = math.ceil(missing / smooth_rate) if smooth_rate else None
-                    eta = additional / rate if additional is not None and rate else None
+                if logs is None:
+                    phase = "collecting a^u smooth relations"
                     reporter.emit(
-                        phase="collecting a^u smooth relations",
+                        force=True,
+                        phase=phase,
                         bound=bound,
                         exponent_u=exponent,
-                        relations_found=len(relations),
+                        relations_found=relation_count,
+                        independent_relations=elimination.rank,
                         required_relations=len(base),
                         factor_base_size=len(base),
-                        operations=operations,
-                        smooth_relations_per_operation=smooth_rate,
-                        estimated_remaining_seconds=eta,
                     )
+                    while exponent < stage_search_threshold:
+                        exponent_u = exponent
+                        value = current_power
+                        current_power = current_power * self.a % self.p
+                        exponent += 1
+                        operations += 1
+                        stage_operations += 1
+
+                        sparse_vector = _factor_over_base_sparse(value, base_blocks)
+                        if sparse_vector:
+                            relation_count += 1
+                            stage_smooth_count += 1
+                            rank_increased = elimination.add(sparse_vector, exponent_u)
+                            if rank_increased:
+                                stage_rank_gains += 1
+
+                            sample = (
+                                exponent_u,
+                                value,
+                                dense_vector(sparse_vector, len(base)),
+                            )
+                            if len(relation_samples_first) < 5:
+                                relation_samples_first.append(sample)
+                            relation_samples_last.append(sample)
+
+                            if elimination.rank == len(base):
+                                logs = elimination.solution(len(base))
+                                if logs is None:
+                                    raise ArithmeticError(
+                                        "full-rank modular elimination did not produce a solution"
+                                    )
+                                break
+
+                        if max_operations is not None and operations >= max_operations:
+                            raise ResourceLimitError(
+                                "factor-base operation limit reached",
+                                partial_result(
+                                    "limit_reached",
+                                    "Explicit operation limit reached during relation collection.",
+                                ),
+                            )
+                        if max_relations is not None and relation_count >= max_relations:
+                            raise ResourceLimitError(
+                                "factor-base relation limit reached",
+                                partial_result(
+                                    "limit_reached",
+                                    "Explicit smooth-relation limit reached.",
+                                ),
+                            )
+
+                        elapsed = time.perf_counter() - started
+                        operation_rate = operations / elapsed if elapsed else 0.0
+                        smooth_rate = (
+                            stage_smooth_count / stage_operations
+                            if stage_operations else 0.0
+                        )
+                        rank_gain_rate = (
+                            stage_rank_gains / stage_operations
+                            if stage_operations else 0.0
+                        )
+                        missing_rank = max(0, len(base) - elimination.rank)
+                        eta = (
+                            missing_rank / rank_gain_rate / operation_rate
+                            if missing_rank and rank_gain_rate and operation_rate
+                            else None
+                        )
+                        reporter.emit(
+                            phase=phase,
+                            bound=bound,
+                            exponent_u=exponent,
+                            relations_found=relation_count,
+                            independent_relations=elimination.rank,
+                            required_relations=len(base),
+                            factor_base_size=len(base),
+                            operations=operations,
+                            smooth_relations_per_operation=smooth_rate,
+                            independent_relations_per_operation=rank_gain_rate,
+                            estimated_remaining_seconds=eta,
+                        )
+
                 if logs is None:
                     expansion_reason = (
-                        f"rank was insufficient after {exponent} powers; enlarge B from {bound} to {bound * 2}"
+                        f"rank {elimination.rank}/{len(base)} after {exponent} powers; "
+                        f"preserve {relation_count} smooth relations and enlarge B "
+                        f"from {bound} to {min(bound * 2, self.p - 1)}"
                     )
                     if bound >= self.p - 1:
                         raise ResourceLimitError(
@@ -1010,73 +1246,121 @@ class DiscreteLogSolver:
                 phase = "searching target smooth power"
                 target_v = 0
                 target_value = None
-                target_vector = None
+                target_vector_sparse = None
                 target_smooth_count = 0
                 target_operations = 0
-                for v in range(1, min(self.q, max_target_exponent + 1) if max_target_exponent is not None else self.q):
-                    target_v = v
-                    target_value = pow(self.b, v, self.p)
-                    vector = _factor_over_base(target_value, base)
+                current_target_power = self.b % self.p
+                target_limit = (
+                    min(self.q - 1, max_target_exponent)
+                    if max_target_exponent is not None
+                    else self.q - 1
+                )
+                while target_v < target_limit:
+                    target_v += 1
+                    value = current_target_power
+                    current_target_power = current_target_power * self.b % self.p
+                    target_value = value
+                    sparse_vector = _factor_over_base_sparse(value, base_blocks)
                     operations += 1
                     target_operations += 1
-                    if vector is not None:
+
+                    if sparse_vector:
                         target_smooth_count += 1
-                        target_vector = vector
+                        target_vector_sparse = sparse_vector
                         log_b_power = sum(
-                            exponent_value * prime_log
-                            for exponent_value, prime_log in zip(vector, logs or [])
+                            exponent_value * logs[index]
+                            for index, exponent_value in sparse_vector.items()
                         ) % self.q
-                        inverse_v = pow(v, -1, self.q)
+                        inverse_v = pow(target_v, -1, self.q)
                         candidate = log_b_power * inverse_v % self.q
-                        linear_congruence = f"{v}*x = {log_b_power} (mod {self.q})"
-                        if 1 < candidate < self.q and pow(self.a, candidate, self.p) == self.b:
-                            elapsed = time.perf_counter() - started
-                            return RunResult(
-                                algorithm, candidate, elapsed, operations, "completed",
+                        linear_congruence = (
+                            f"{target_v}*x = {log_b_power} (mod {self.q})"
+                        )
+                        if (
+                            1 < candidate < self.q
+                            and pow(self.a, candidate, self.p) == self.b
+                        ):
+                            result = partial_result(
+                                "completed",
+                                "The target power is B-smooth and the resulting logarithm verifies.",
+                                candidate,
+                            )
+                            result.details.update(
                                 {
-                                    **partial_result("completed", "The target power is B-smooth and the resulting logarithm verifies.", candidate).details,
                                     "factor_base": base if len(base) <= 100 else None,
                                     "used_bound": bound,
-                                    "relations_count": len(relations),
-                                    "smooth_relations_first": relation_samples[:5],
-                                    "smooth_relations_last": relation_samples[-5:],
+                                    "relations_count": relation_count,
+                                    "independent_relations_count": elimination.rank,
+                                    "smooth_relations_first": padded_samples(relation_samples_first),
+                                    "smooth_relations_last": padded_samples(relation_samples_last),
                                     "logarithms_of_base_primes": logs,
-                                    "target_exponent_v": v,
+                                    "target_exponent_v": target_v,
                                     "target_smooth_value": target_value,
-                                    "target_exponent_vector": target_vector,
+                                    "target_exponent_vector": dense_vector(
+                                        sparse_vector, len(base)
+                                    ),
                                     "log_b_power": log_b_power,
                                     "linear_congruence": linear_congruence,
-                                    "linear_congruence_method": "multiply both sides by v^(-1) modulo prime q",
-                                    "verification": f"{self.a}^{candidate} mod {self.p} = {self.b}",
-                                },
+                                    "linear_congruence_method": (
+                                        "multiply both sides by v^(-1) modulo prime q"
+                                    ),
+                                    "verification": (
+                                        f"{self.a}^{candidate} mod {self.p} = {self.b}"
+                                    ),
+                                }
                             )
+                            return result
+
                     if max_operations is not None and operations >= max_operations:
                         raise ResourceLimitError(
                             "factor-base operation limit reached",
-                            partial_result("limit_reached", "Explicit operation limit reached during target search."),
+                            partial_result(
+                                "limit_reached",
+                                "Explicit operation limit reached during target search.",
+                            ),
                         )
-                    if max_target_exponent is not None and v >= max_target_exponent:
+                    if (
+                        max_target_exponent is not None
+                        and target_v >= max_target_exponent
+                    ):
                         raise ResourceLimitError(
                             "target exponent limit reached",
-                            partial_result("limit_reached", "Explicit target-exponent limit reached."),
+                            partial_result(
+                                "limit_reached",
+                                "Explicit target-exponent limit reached.",
+                            ),
                         )
+
                     elapsed = time.perf_counter() - started
-                    rate = operations / elapsed if elapsed else 0.0
-                    smooth_rate = (
+                    operation_rate = operations / elapsed if elapsed else 0.0
+                    target_rate = (
                         target_smooth_count / target_operations
-                        if target_smooth_count
-                        else (smooth_count / stage_operations if stage_operations else 0.0)
+                        if target_smooth_count and target_operations else 0.0
                     )
-                    eta = (1 / smooth_rate) / rate if smooth_rate and rate else None
+                    if not target_rate:
+                        target_rate = (
+                            stage_smooth_count / stage_operations
+                            if stage_operations else 0.0
+                        )
+                    eta = (
+                        1 / target_rate / operation_rate
+                        if target_rate and operation_rate else None
+                    )
                     reporter.emit(
                         phase=phase,
                         bound=bound,
-                        exponent_v=v,
+                        exponent_v=target_v,
                         target_value=target_value,
-                        target_smooth=vector is not None,
+                        target_smooth=sparse_vector is not None,
+                        target_smooth_relations=target_smooth_count,
                         operations=operations,
                         estimated_remaining_seconds=eta,
                     )
+
+                expansion_reason = (
+                    f"no non-trivial B-smooth target power was found through v={target_v}; "
+                    f"enlarge B from {bound} to {min(bound * 2, self.p - 1)}"
+                )
                 if bound >= self.p - 1:
                     raise ResourceLimitError(
                         "factor-base exhausted all eligible prime residues modulo p",
@@ -1085,9 +1369,6 @@ class DiscreteLogSolver:
                             "No non-trivial B-smooth target power was found after exhausting eligible factor-base primes.",
                         ),
                     )
-                expansion_reason = (
-                    f"no non-trivial B-smooth target power was found; enlarge B from {bound} to {min(bound * 2, self.p - 1)}"
-                )
                 next_bound = min(bound * 2, self.p - 1)
                 if max_bound is not None and next_bound > max_bound:
                     raise ResourceLimitError(
@@ -1095,8 +1376,11 @@ class DiscreteLogSolver:
                         partial_result("limit_reached", expansion_reason),
                     )
                 bound = next_bound
-                continue
+
         except KeyboardInterrupt as error:
             raise AlgorithmInterrupted(
-                partial_result("interrupted", "Interrupted by Ctrl+C; current factor base, smooth relations, and ETA are preserved.")
+                partial_result(
+                    "interrupted",
+                    "Interrupted by Ctrl+C; factor-base expansion history, accumulated relations, elimination rank, and current ETA are preserved.",
+                )
             ) from error
