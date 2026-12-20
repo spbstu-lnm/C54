@@ -1111,7 +1111,7 @@ class DiscreteLogSolver:
                 # neither the relations nor target smoothness can change.
                 if (
                     added_variables == 0
-                    and exponent >= stage_search_threshold
+                    and (logs is not None or exponent >= stage_search_threshold)
                 ):
                     expansion_reason = (
                         f"no new factor-base primes; retain rank "
