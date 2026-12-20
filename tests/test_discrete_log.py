@@ -9,6 +9,10 @@ from C54.discrete_log import (
     InvalidInputError,
     NoSolutionError,
     ResourceLimitError,
+    _build_factor_base_blocks,
+    _factor_over_base,
+    _factor_over_base_sparse,
+    _IncrementalModularElimination,
 )
 
 
@@ -90,6 +94,63 @@ class DiscreteLogTests(unittest.TestCase):
         self.assertIn("factor_base_size", result.details)
         self.assertIn("estimated_remaining_seconds", result.details)
         self.assertIn("factor_base_history", result.details)
+
+    def test_factor_base_block_gcd_factorization(self):
+        base = [2, 3, 5, 7, 11, 13]
+        blocks = _build_factor_base_blocks(base, block_size=2)
+
+        value = 2**3 * 5 * 11
+        self.assertEqual(
+            _factor_over_base_sparse(value, blocks),
+            {0: 3, 2: 1, 4: 1},
+        )
+        self.assertEqual(
+            _factor_over_base(value, base, blocks),
+            [3, 0, 1, 0, 1, 0],
+        )
+        self.assertIsNone(_factor_over_base_sparse(2 * 17, blocks))
+
+    def test_incremental_sparse_elimination(self):
+        elimination = _IncrementalModularElimination(7)
+        self.assertTrue(elimination.add({0: 1, 1: 1}, 3))
+        self.assertTrue(elimination.add({0: 1, 1: 2}, 5))
+        self.assertFalse(elimination.add({0: 2, 1: 2}, 6))
+        self.assertEqual(elimination.rank, 2)
+        self.assertEqual(elimination.solution(2), [1, 2])
+
+    def test_factor_base_preserves_relations_when_base_expands(self):
+        problem = DiscreteLogProblem(3, 9, 2027, 1013)
+        solver = DiscreteLogSolver(problem)
+
+        def fake_factor(value, blocks):
+            factor_base_size = sum(len(primes) for _, primes, _ in blocks)
+            if factor_base_size == 4 and value == 3:
+                return {0: 1}
+            return None
+
+        def interrupt_after_expansion(status):
+            if status.get("phase") == "building factor base" and status.get("bound", 0) >= 96:
+                raise KeyboardInterrupt
+
+        with patch("C54.discrete_log._factor_over_base_sparse", side_effect=fake_factor):
+            with self.assertRaises(AlgorithmInterrupted) as context:
+                solver.solve_factor_base(
+                    initial_bound=24,
+                    max_bound=96,
+                    status_interval=0,
+                    progress=interrupt_after_expansion,
+                )
+
+        result = context.exception.result
+        self.assertEqual(result.status, "interrupted")
+        self.assertEqual(result.details["factor_base_size"], 11)
+        self.assertEqual(result.details["independent_relations_count"], 1)
+        self.assertEqual(result.details["relations_count"], 1)
+        sample = result.details["smooth_relations_first"][0]
+        self.assertEqual(sample[0:2], (1, 3))
+        self.assertEqual(len(sample[2]), 11)
+        self.assertEqual(sample[2], [1] + [0] * 10)
+        self.assertEqual(result.details["last_exponent_u"], 1000)
 
     def test_invalid_order(self):
         with self.assertRaises(InvalidInputError):
